@@ -4,6 +4,7 @@ import base64
 
 from app.shared.documents import extract
 from app.scraped_bills import uploads
+from app.shared.ai_fallback import AiFallback
 
 from fakes import FakeOdoo, mapping
 from flows.test_pipeline_logic import make_matcher  # noqa: F401
@@ -12,6 +13,7 @@ from flows.test_pipeline_logic import make_matcher  # noqa: F401
 class Run:
     def __init__(self, odoo, matcher):
         self.odoo, self.settings, self._matcher = odoo, {}, matcher
+        self.ai = AiFallback()
 
     def matcher(self, _company_id):
         return self._matcher

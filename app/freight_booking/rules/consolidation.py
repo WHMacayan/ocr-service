@@ -92,7 +92,9 @@ class _Consolidation:
         invoice_ids = {}
         if "invoices" in trusted and self.values.get("invoices"):
             invoice_ids = self.add_invoices(self.values["invoices"])
-        if "containers" in trusted and self.values.get("containers"):
+        # An email read ahead of its unread files adds no containers: after the paper's, they would only be a change
+        # for a person to decide. They are taken when the email is read again, after the files.
+        if "containers" in trusted and self.values.get("containers") and not self.doc.get("files_unread"):
             # A factory invoice's containers are that invoice's: its freight PO carries them.
             own = (list(invoice_ids.values())[0] if kind == "commercial_invoice" and len(invoice_ids) == 1
                    else None)
@@ -224,12 +226,22 @@ class _Consolidation:
                 self.updates[f"{name}_assumed"] = False
                 self.booking[f"{name}_assumed"] = False
             return
-        if str(self.booking.get(f"{name}_source") or "").startswith("Booking Report") \
-                and self.doc["doc_class"] != "email_message":
-            # The team's plan filled it while no paper had: the paper replaces the plan.
+        # The team's plan, or the paper's own email (read first while the AI was unavailable), stands in only while
+        # no paper has been read.
+        held_from = str(self.booking.get(f"{name}_source") or "")
+        # The Booking Report's bill numbers are disputed as before: only its other values are a plan.
+        plan = held_from.startswith("Booking Report") and name not in ("master_bl", "house_bl")
+        # A factory paper never disputes a value, and a look-alike character or a swapped date is a misreading of the
+        # paper, not a correction of what the email typed.
+        from_email = (held_from == f"Email: {self.doc.get('subject')}"[:120]
+                      and self.doc["doc_class"] not in FACTORY_DOCS
+                      and not (name in ("master_bl", "house_bl") and same_identifier(old, value))
+                      and not (name in ("etd", "eta") and swapped_date(old, value)))
+        if (plan or from_email) and self.doc["doc_class"] != "email_message":
+            # The paper replaces it.
             self.take_value(name, value)
             self.notes.append(f"{self.booker.labels().get(name, name)} set to {value} by {self.source} "
-                              f"(was {old} from the {self.booking.get(f'{name}_source')}).")
+                              f"(was {old} from {held_from}).")
             return
         if name in ("etd", "eta") and swapped_date(old, value):
             return  # the same date with day and month the other way round

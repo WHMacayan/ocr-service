@@ -229,7 +229,8 @@ class Booker:
     # ------------------------------------------------------------------
 
     def consolidate(self, booking_id, doc):
-        fields = list(_READ) + [f for f in ("rail_ramp", "rail_ramp_source", "port_of_discharge_source")
+        fields = list(_READ) + [f for f in ("rail_ramp", "rail_ramp_source", "port_of_discharge_source",
+                                             "master_bl_source", "house_bl_source")
                                 if self.has_field(BOOKING, f)]
         booking = self.odoo.call(BOOKING, "read", [booking_id], fields)[0]
         run = _Consolidation(self, booking, doc)
