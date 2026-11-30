@@ -32,12 +32,13 @@ class FreightHandler:
             return "skipped", f"Not relevant: {doc['doc_class']}.", None
         return self.booker(message["company_id"]).take(doc)
 
-    def take_email(self, message, base, body):
+    def take_email(self, message, base, body, files_unread=False):
         """``(state, note)`` for what the email's own subject and newest message state; None when they state nothing."""
         values = email_values(self.run.formats, message["booking_number_pattern"], base["subject"], body,
                               base["sender"], message["received"])
         if not values:
             return None
-        doc = dict(base, doc_class="email_message", values=values, source=f"Email: {base['subject']}"[:120], file_id=None)
+        doc = dict(base, doc_class="email_message", values=values, source=f"Email: {base['subject']}"[:120], file_id=None,
+                   files_unread=files_unread)
         state, note, _booking_id = self.booker(message["company_id"]).take(doc)
         return state, note

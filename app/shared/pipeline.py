@@ -16,7 +16,9 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import nullcontext
 from datetime import datetime, timezone
 
+from app.shared.ai_fallback import AiFallback
 from app.shared.documents import extract
+from app.shared.documents.ai import AiError
 from app.shared.core import store
 from app.shared.jobs import all_jobs, job_for
 from app.shared.documents.text import newest_message_text
@@ -48,7 +50,9 @@ def process(db, odoo, connection_id, purposes=None):
     # No row in message_target yet: never processed in this connection, so new there.
     # Waiting emails take turns, the least recently tried first: retried oldest-first, the same hundred that
     # never match came back every run and the rest never did (839 waiting in 1111, 17 Nov 2026).
-    order = {"new": "m.received, m.id", "review": "COALESCE(t.processed_at, ''), m.received, m.id"}
+    # New emails take turns too: while the AI is unavailable they stay new, and the oldest must not keep the others
+    # from having their own text read.
+    order = dict.fromkeys(("new", "review"), "COALESCE(t.processed_at, ''), m.received, m.id")
     rows = [row for state in ("new", "review") for row in db.execute(
         "SELECT m.*, mb.purpose, mb.company_id, mb.booking_number_pattern, t.state AS t_state, "
         "t.attempts AS t_attempts, t.email_done AS t_email_done FROM message m "
@@ -63,7 +67,7 @@ def process(db, odoo, connection_id, purposes=None):
     plan = _plan_files(db, rows, connection_id, limit)
     rows = [row for row in rows if row["id"] in plan]
     if has_key:
-        read_ahead(db, rows, settings, {fid for ids, _more in plan.values() for fid in ids})
+        read_ahead(db, rows, settings, {fid for ids, _more in plan.values() for fid in ids}, run.ai)
     for row in rows:
         message = dict(row, state=row["t_state"] or "new", attempts=row["t_attempts"] or 0,
                        email_done=row["t_email_done"] or 0, file_ids=set(plan[row["id"]][0]),
@@ -137,10 +141,11 @@ def _purposes_clause(purposes):
     return f"mb.purpose IN ({', '.join('?' * len(purposes))})" if purposes else "1 = 1"
 
 
-def read_ahead(db, rows, settings, only=None):
+def read_ahead(db, rows, settings, only=None, ai=None):
     """The AI reads this run's new freight and invoice files several at once (ai_parallel), before
     anything is written: a slow reading never holds the database, and the run waits for its slowest file
     instead of the sum of them. A file not read here (an error, no text) is read in its turn, as before."""
+    ai = ai or AiFallback()
     parallel = int(settings.get("ai_parallel") or 1)
     readings = read_by_ai()
     ids = [row["id"] for row in rows if row["purpose"] in readings]
@@ -157,19 +162,20 @@ def read_ahead(db, rows, settings, only=None):
 
     def read(file):
         with open(file["path"], "rb") as handle:
-            return extract.read_file(handle.read(), readings[purpose_of[file["message_id"]]], settings)
+            return ai.read(handle.read(), readings[purpose_of[file["message_id"]]], settings)
 
     with ThreadPoolExecutor(max_workers=parallel) as pool:
         futures = {pool.submit(read, file): file for file in files}
         for future in as_completed(futures):
             file = futures[future]
             try:
-                doc_class, values = future.result()
+                answer = future.result()
             except Exception:
                 _logger.warning("File %s could not be read ahead; it is read in its turn", file["id"], exc_info=True)
                 continue
-            if doc_class is None:
-                continue  # no text: its turn says so
+            if answer is None or answer[0] is None:
+                continue  # the AI is unavailable, or no text: its turn says so
+            doc_class, values = answer
             db.execute("UPDATE file SET doc_class = ?, extracted = ?, read_with = ?, read_limits = ? WHERE id = ?",
                        (doc_class, json.dumps(values), version[purpose_of[file["message_id"]]],
                         extract.reading_limits(settings), file["id"]))
@@ -200,6 +206,7 @@ class _Run:
         self.formats = db.execute(
             "SELECT * FROM subject_format WHERE active = 1 ORDER BY sequence, id").fetchall()
         self._handlers = {}
+        self.ai = AiFallback()
 
     def handler(self, purpose):
         """This pass's handler of a job (app/<job>/handler.py), made on first use; None for an unknown purpose."""
@@ -217,6 +224,7 @@ class _Run:
         base = {"sender": message["sender"] or "", "subject": message["subject"] or "",
                 "received": message["received"]}
         waiting = []
+        unread, failed = False, None
         files = actionable_files(self.db, self.connection_id, [message["id"]]).get(message["id"], [])
         allowed = message.get("file_ids")
         for file in files:
@@ -234,8 +242,16 @@ class _Run:
                 values = None  # read by other instructions: read again
             if values is None:
                 self.db.commit()  # never hold the database while the AI reads
-                with open(file["path"], "rb") as handle:
-                    doc_class, values = extract.read_file(handle.read(), reading, self.settings)
+                try:
+                    with open(file["path"], "rb") as handle:
+                        answer = self.ai.read(handle.read(), reading, self.settings)
+                except AiError as exc:  # this file's own: the others and the email's text are still read
+                    failed = exc
+                    continue
+                if answer is None:
+                    unread = True
+                    continue
+                doc_class, values = answer
                 if doc_class is None:
                     self._file(file, "skipped", "No readable text in this file.")
                     continue
@@ -251,16 +267,22 @@ class _Run:
             self._file(file, state, note, odoo_id)
             if state == "waiting":
                 waiting.append(f"{file['filename']}: {note}")
-        if message.get("more_files"):
+        if message.get("more_files") and not (unread or failed):
             return  # files are left for a later pass: the email stays pending, with what was done kept per file
         take_email = getattr(handler, "take_email", None)  # a job reading the email itself (Freight Booking)
         if take_email and not message["email_done"]:
             self.db.commit()
-            state, note = take_email(message, base, body) or ("done", None)
+            state, note = take_email(message, base, body, unread) or ("done", None)
             if state == "waiting":
                 waiting.append(f"Email body: {note}")
-            if state == "done":
+            if state == "done" and not unread:  # read again once its files are
                 set_target(self.db, message["id"], self.connection_id, email_done=1)
+        if failed:
+            raise failed  # counted as an attempt, with its reason
+        if unread:  # the email stays pending: its files are read once the AI answers
+            note = "\n".join([f"Waiting: the AI is unavailable. {self.ai.reason}", *waiting])[:2000]
+            set_target(self.db, message["id"], self.connection_id, note=note)
+            return
         set_target(self.db, message["id"], self.connection_id, state="review" if waiting else "done",
                    note="\n".join(waiting) or None)
 

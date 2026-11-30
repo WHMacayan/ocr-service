@@ -11,7 +11,6 @@ AI unreachable) leaves it To Read for the next run.
 import base64
 import logging
 
-from app.shared.documents import extract
 from app.scraped_bills.matcher import SCRAPED_BILL
 from app.scraped_bills.reading import READING, not_invoice_note
 
@@ -47,7 +46,10 @@ def _read(run, bill):
     if not attachments or not attachments[0]["datas"]:
         return _park(odoo, bill["id"], "The uploaded file is missing.")
     raw = base64.b64decode(attachments[0]["datas"])
-    doc_class, values = extract.read_file(raw, READING, run.settings)
+    answer = run.ai.read(raw, READING, run.settings)
+    if answer is None:
+        return None  # the AI is unavailable: it stays To Read
+    doc_class, values = answer
     if doc_class is None:
         return _park(odoo, bill["id"], "No readable text in this file.")
     if doc_class != "supplier_invoice":
