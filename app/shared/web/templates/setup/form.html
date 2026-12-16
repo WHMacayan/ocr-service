@@ -116,6 +116,9 @@
     the emails are read and saved, but nothing is written to Odoo.</div>
   {% endif %}
 </section>
+<form id="openai-check" method="post" action="{{ url_for('web.test_openai') }}">
+  <input type="hidden" name="csrf" value="{{ csrf }}">
+</form>
 {% endif %}
 
 <form method="post" action="{{ action }}" id="record-form" novalidate>
@@ -192,6 +195,20 @@
             Check the connection in <a href="{{ url_for('web.settings') }}">Settings</a>.</div>
           {% endif %}
         </div>
+        {% if extra == "settings" and f.name == "openai_model" %}
+        <div class="field wide">
+          <div class="actions">
+            <button type="submit" class="btn secondary" form="openai-check" aria-describedby="openai-help">
+              {{ icon("plug") }} Test OpenAI
+            </button>
+            <a class="btn ghost" href="https://platform.openai.com/settings/organization/billing/overview"
+               target="_blank" rel="noopener noreferrer">OpenAI Billing {{ icon("external") }}</a>
+          </div>
+          <div class="help" id="openai-help">Uses the saved key and model for one small, billable request.
+            No documents are sent. See Billing for the exact balance.</div>
+          <div role="status" id="openai-result" aria-live="polite"></div>
+        </div>
+        {% endif %}
         {% endfor %}
 
         {% if extra == "mailbox" and title_ == "Outlook app" %}

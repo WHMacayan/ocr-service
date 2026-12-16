@@ -51,6 +51,7 @@ def _post(payload, headers, sleep=time.sleep):
 def extract(api_key, model, prompt, text, schema):
     """The model's answer to ``prompt`` for ``text``, shaped by the JSON ``schema``."""
     payload = {
+
         "model": model,
         "temperature": 0,
         "messages": [{"role": "system", "content": prompt}, {"role": "user", "content": text}],

@@ -47,6 +47,40 @@ function init(root) {
   });
   $$(root, ".toast").forEach(initToast);
 
+  // Only post the test form's CSRF token. Keep unsaved edits in the settings form.
+  $$(root, "#openai-check").forEach(form => {
+    const button = document.querySelector('button[form="openai-check"]');
+    const result = document.getElementById("openai-result");
+    const show = (status, message) => {
+      result.className = "callout " + status;
+      result.textContent = message;
+    };
+    form.addEventListener("submit", async e => {
+      e.preventDefault();
+      if (button.disabled) return;
+      button.disabled = true;
+      button.setAttribute("aria-busy", "true");
+      show("", "Testing the saved OpenAI settings…");
+      try {
+        const response = await fetch(form.action, {
+          method: "POST", body: new FormData(form), headers: { Accept: "application/json" }
+        });
+        if (response.redirected) {
+          show("warn", "Reload Settings and sign in again to test OpenAI.");
+          return;
+        }
+        if (!response.ok) throw new Error();
+        const { status, message } = await response.json();
+        show(status, message);
+      } catch {
+        show("warn", "The test could not finish. Check the OCR service and try again.");
+      } finally {
+        button.disabled = false;
+        button.removeAttribute("aria-busy");
+      }
+    });
+  });
+
   // Forms that ask before they act, such as Delete.
   $$(root, "form[data-confirm]").forEach(f =>
     f.addEventListener("submit", e => { if (!confirm(f.dataset.confirm)) e.preventDefault(); }));
