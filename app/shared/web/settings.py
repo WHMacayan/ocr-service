@@ -9,6 +9,7 @@ from app.shared.web.base import audit
 from app.shared.web.forms import describe_changes, Field, parse_form, secret_hints, sections
 from app.shared.core import store
 from app.shared.core.settings import SETTING_GROUPS, SETTINGS, setting_problem
+from app.shared.documents.openai_check import check_openai
 
 
 # ── settings ─────────────────────────────────────────────────────────
@@ -38,6 +39,16 @@ def settings():
                            record=current, hints=secret_hints(SETTING_FIELDS, current), options={},
                            action=url_for("web.settings"), extra="settings",
                            connections=store.connections(g.db), reference=store.reference_connection(g.db))
+
+
+@bp.post("/settings/test-openai")
+def test_openai():
+    status, message = check_openai(store.get_setting(g.db, "openai_api_key"),
+                                   store.get_setting(g.db, "openai_model"))
+    if request.accept_mimetypes.best == "application/json":
+        return {"status": status, "message": message}
+    flash(message, "message" if status == "ok" else "error")
+    return redirect(url_for("web.settings"))
 
 
 def odoo_warnings(odoo):
